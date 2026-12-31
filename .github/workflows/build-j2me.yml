@@ -1,6 +1,8 @@
-name: Build J2ME JAR + iOS IPA + macOS app
+name: Build J2ME JAR + iOS IPA
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       include_x3:
@@ -8,9 +10,18 @@ on:
         required: false
         type: boolean
         default: false
+      build_macos:
+        description: 'Also build macOS DMG'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   # A fork has no releases of its own: take the APK from here instead
@@ -21,10 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup JDK 8
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '8'
@@ -116,6 +127,8 @@ jobs:
           PG_JAVA="java"
           if [ -n "${JAVA_HOME_17_X64:-}" ] && [ -x "${JAVA_HOME_17_X64}/bin/java" ]; then
             PG_JAVA="${JAVA_HOME_17_X64}/bin/java"
+          elif [ -n "${JAVA_HOME_21_X64:-}" ] && [ -x "${JAVA_HOME_21_X64}/bin/java" ]; then
+            PG_JAVA="${JAVA_HOME_21_X64}/bin/java"
           fi
           "$PG_JAVA" -jar build/j2me/tools/proguard-7.10.0/lib/proguard.jar \
             -injars build/j2me/all_cls.jar \
@@ -154,7 +167,7 @@ jobs:
           sha256sum build/j2me/dist/NgocRongOffline.jar build/j2me/dist/NgocRongOffline.jad
 
       - name: Upload J2ME JAR + JAD artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: NgocRongOffline-J2ME
           path: |
@@ -170,16 +183,16 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -187,7 +200,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check pillow
 
       - name: Download the J2ME JAR built above
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: NgocRongOffline-J2ME
           path: build/j2me/dist
@@ -196,18 +209,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force -Path build/base_apk | Out-Null
           gh release download --repo "${{ github.repository }}" --pattern "*.apk" --dir build/base_apk
-          if ($LASTEXITCODE -ne 0) { gh release download --repo $env:UPSTREAM_REPO --pattern "*.apk" --dir build/base_apk }
-          if ($LASTEXITCODE -ne 0) { throw "No release APK found" }
+          if ($LASTEXITCODE -ne 0 -or -not (Get-ChildItem build/base_apk -Filter *.apk -ErrorAction SilentlyContinue)) {
+            gh release download --repo $env:UPSTREAM_REPO --pattern "*.apk" --dir build/base_apk
+          }
+          if (-not (Get-ChildItem build/base_apk -Filter *.apk -ErrorAction SilentlyContinue)) {
+            throw "No release APK found"
+          }
 
       - name: Build the unsigned IPA
         run: |
           $apk = (Get-ChildItem build/base_apk -Filter *.apk | Select-Object -First 1).FullName
-          ./scripts/build_ipa.ps1 -Apk $apk -Llvm "C:\Program Files\LLVM\bin"
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvmBin "clang.exe")) -or -not (Test-Path (Join-Path $llvmBin "ld64.lld.exe"))) {
+            $clangCmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+            if ($clangCmd) { $llvmBin = Split-Path -Parent $clangCmd.Source }
+          }
+          if (-not (Test-Path (Join-Path $llvmBin "clang.exe")) -or -not (Test-Path (Join-Path $llvmBin "ld64.lld.exe"))) {
+            choco install llvm --no-progress -y
+            $llvmBin = "C:\Program Files\LLVM\bin"
+          }
+          ./scripts/build_ipa.ps1 -Apk $apk -Llvm $llvmBin
           Get-FileHash build/NgocRongOffline.ipa
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: NgocRongOffline-iOS
           path: build/NgocRongOffline.ipa
@@ -216,19 +244,20 @@ jobs:
 
   build-macos:
     needs: build-j2me
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos == true }}
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -236,7 +265,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check pillow
 
       - name: Download the J2ME JAR built above
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: NgocRongOffline-J2ME
           path: build/j2me/dist
@@ -255,7 +284,7 @@ jobs:
           shasum -a 256 build/NgocRongOffline-macOS.dmg
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: NgocRongOffline-macOS
           path: build/NgocRongOffline-macOS.dmg
